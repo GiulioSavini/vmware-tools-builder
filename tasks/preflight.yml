@@ -22,10 +22,30 @@
     path: "{{ vmtools_prefix }}/bin/vmtoolsd"
   register: vmtoolsd_custom_bin
 
+# On Debian/Ubuntu rpm is usually absent (rc 127), so the rpm queries above
+# report nothing and the distro open-vm-tools would never be removed. Ask dpkg.
+- name: Check installed packages with dpkg (Debian)
+  ansible.builtin.command:
+    cmd: "dpkg-query -W -f='${db:Status-Abbrev}' {{ item }}"
+  loop:
+    - "{{ vmtools_pkg_name }}"
+    - open-vm-tools
+  register: _dpkg_query
+  failed_when: false
+  changed_when: false
+  when: ansible_os_family == 'Debian'
+
 - name: Detect current installation type
   ansible.builtin.set_fact:
-    has_custom_tools: "{{ _rpm_query_custom.rc == 0 }}"
-    has_standard_tools: "{{ _rpm_query_standard.rc == 0 and _rpm_query_custom.rc != 0 }}"
+    has_custom_tools: "{{ _custom_installed }}"
+    has_standard_tools: "{{ _standard_installed and not _custom_installed }}"
+  vars:
+    _custom_installed: >-
+      {{ (_dpkg_query.results[0].stdout | default('')).startswith('ii')
+         if ansible_os_family == 'Debian' else _rpm_query_custom.rc == 0 }}
+    _standard_installed: >-
+      {{ (_dpkg_query.results[1].stdout | default('')).startswith('ii')
+         if ansible_os_family == 'Debian' else _rpm_query_standard.rc == 0 }}
 
 - name: Map architecture to package naming
   ansible.builtin.set_fact:
@@ -52,6 +72,49 @@
 - name: Resolve effective packages dir (per-distro subdir)
   ansible.builtin.set_fact:
     _vmtools_effective_pkg_dir: "{{ vmtools_packages_dir }}/{{ _vmtools_distro_subdir }}"
+
+# Packages are not committed to git. When vmtools_release_tag is set (AWX, or
+# any controller without a local build), fetch this distro's package from the
+# GitHub release and check it against the release SHA256SUMS.
+- name: Fetch package from GitHub release
+  when: vmtools_release_tag | length > 0
+  delegate_to: localhost
+  become: false
+  block:
+    - name: Read release SHA256SUMS
+      ansible.builtin.set_fact:
+        _vmtools_sums: "{{ query('ansible.builtin.url', _vmtools_release_base ~ '/SHA256SUMS', split_lines=true) }}"
+      vars:
+        _vmtools_release_base: "{{ vmtools_release_repo_url }}/releases/download/{{ vmtools_release_tag }}"
+
+    - name: Pick the asset for this distro and arch
+      ansible.builtin.set_fact:
+        _vmtools_asset: "{{ _match[0].split()[1] if _match | length > 0 else '' }}"
+        _vmtools_asset_sha: "{{ _match[0].split()[0] if _match | length > 0 else '' }}"
+      vars:
+        _rx: >-
+          {{ '^[0-9a-f]{64}\s+' ~ _vmtools_distro_subdir ~ '_' ~ vmtools_pkg_name ~
+             ('_.*_' ~ _pkg_arch ~ '\.deb$' if ansible_os_family == 'Debian'
+              else '-.*\.' ~ ansible_architecture ~ '\.rpm$') }}
+        _match: "{{ _vmtools_sums | select('match', _rx) | list }}"
+
+    - name: Fail if the release has no package for this distro
+      ansible.builtin.fail:
+        msg: "Release {{ vmtools_release_tag }} has no package for {{ _vmtools_distro_subdir }} ({{ _pkg_arch }})."
+      when: _vmtools_asset | length == 0
+
+    - name: Create local packages dir
+      ansible.builtin.file:
+        path: "{{ _vmtools_effective_pkg_dir }}"
+        state: directory
+        mode: '0755'
+
+    - name: Download package (checksum verified)
+      ansible.builtin.get_url:
+        url: "{{ vmtools_release_repo_url }}/releases/download/{{ vmtools_release_tag }}/{{ _vmtools_asset }}"
+        dest: "{{ _vmtools_effective_pkg_dir }}/{{ _vmtools_asset | regex_replace('^' ~ _vmtools_distro_subdir ~ '_', '') }}"
+        checksum: "sha256:{{ _vmtools_asset_sha }}"
+        mode: '0644'
 
 - name: Detect package file for this host (Debian)
   ansible.builtin.set_fact:

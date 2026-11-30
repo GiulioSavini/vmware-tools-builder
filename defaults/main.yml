@@ -25,3 +25,8 @@ vmtools_auto_recover: true
 
 # Cleanup temp files after install
 vmtools_cleanup_temp: true
+
+# Fetch the pre-built package from a GitHub release instead of files/.
+# Empty = use only local packages (build-all.sh output). Example: "v1.2.0".
+vmtools_release_tag: ""
+vmtools_release_repo_url: "https://github.com/GiulioSavini/vmware-tools-builder"

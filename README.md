@@ -171,6 +171,8 @@ instead, but be aware that two `vmtoolsd` builds on one host is its own problem.
 | `vmtools_diagnose_on_failure` | `true` | Run diagnostics if service fails |
 | `vmtools_auto_recover` | `true` | Attempt automatic recovery |
 | `vmtools_cleanup_temp` | `true` | Remove temp files from target hosts |
+| `vmtools_release_tag` | `""` | Fetch the package from this GitHub release (e.g. `v1.2.0`), checked against its `SHA256SUMS`. Empty = local `files/` only. Handy on AWX, where `files/` is empty |
+| `vmtools_release_repo_url` | this repo | Repository the release is fetched from |
 
 ---
 
